@@ -49,3 +49,35 @@ MoE expert gathers with small groups leave large fractions of bandwidth unused
   -8~9% after ~15 minutes on M3 Ultra.
 - Speculative-decoding benches cut at EOS and compare acceptance only on a
   common token stream.
+
+## Retired: SDPA head_dim-256 fused path (adopted 0.32.0, retired 0.32.1)
+
+Extending the fused full-attention path to `head_dim == 256`, gated on
+`kL <= 3*qL`, was adopted against mlx 0.32.0 where it measured **+3.2% on a
+single-chunk 8192-token prefill and +0.6% at 2048**. Merging v0.32.1 and
+re-running the same A/B against stock inverted the verdict — the isolated SDPA
+lane, three alternated rotations with cooldowns, bf16, 24 query heads over 4 KV
+heads:
+
+| shape (qL x kL) | stock v0.32.1 | with the patch | verdict |
+|---|---:|---:|---|
+| 8192 x 8192 | 86.7 ms | 85.3 ms | +1.6% (the only win left) |
+| 4096 x 4096 | 21.6 ms | 22.9 ms | −6% |
+| 2048 x 2048 | 5.65 ms | 6.36 ms | **−12.5%** |
+
+Production prefill on this stack runs **2048-token chunks** — 8192 was measured
+and refused earlier as no better than the 2048 plateau — so the one shape where
+the patch still wins is the one configuration we do not use. Upstream widened
+the full-attention head-dim list to 64/72/80/96/128 in this release and evidently
+tuned the path this patch was competing with; the patch is now a regression at
+our operating shape, so its dispatch change and kernel instantiation are
+reverted. `alis` currently tracks v0.32.1 with no functional delta.
+
+The wiring was verified before drawing the conclusion: patched and stock builds
+return *different* values for the same input, so the patch was engaged and being
+measured, not silently bypassed.
+
+What this leaves for the branch: the small-`M` quantized GEMM work of
+[mlx#4265](https://github.com/ml-explore/mlx/issues/4265), where a maintainer
+independently reproduced the dependent-chain finding and backed landing a
+kernel. That is the next thing to live here.

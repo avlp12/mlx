@@ -715,6 +715,26 @@ class TestQuantized(mlx_tests.MLXTestCase):
                     self.assertEqual(y_q.shape, y_hat.shape)
                     self.assertLess((y_q - y_hat).abs().max(), 1e-3)
 
+        # Wide outputs. The tile-size cap the dispatch picks depends on how many
+        # threadgroups the rest of the grid already has, so an N large enough to
+        # clear that bar reaches a different kernel instantiation than the small
+        # Ns above -- for every mode, since the row-per-threadgroup count
+        # differs between affine and the fp modes.
+        for M in [2, 3, 4, 5, 6, 7, 8, 9, 10]:
+            for mode in ["affine", "mxfp4", "nvfp4", "mxfp8"]:
+                with self.subTest(M=M, N=4096, K=512, mode=mode):
+                    kw = {"group_size": 64, "bits": 4} if mode == "affine" else {}
+                    x = mx.random.normal(shape=(M, 512), key=k1)
+                    w = mx.random.normal(shape=(4096, 512), key=k2)
+                    w_q, *sb = mx.quantize(w, mode=mode, **kw)
+                    w_hat = mx.dequantize(w_q, *sb, mode=mode, **kw)
+                    y_q = mx.quantized_matmul(
+                        x, w_q, *sb, transpose=True, mode=mode, **kw
+                    )
+                    y_hat = x @ mx.swapaxes(w_hat, -1, -2)
+                    self.assertEqual(y_q.shape, y_hat.shape)
+                    self.assertLess((y_q - y_hat).abs().max(), 1e-3)
+
     def test_qvm(self):
         key = mx.random.key(0)
         k1, k2 = mx.random.split(key)

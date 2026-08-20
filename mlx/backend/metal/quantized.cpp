@@ -555,12 +555,6 @@ void qmv_wide(
     metal::Device& d,
     const Stream& s,
     const std::string& mode) {
-  // vecs_per_tg is the per-threadgroup input-vector tile. Each tile re-reads
-  // the weights, so use the fewest tiles, then the smallest tile that fills
-  // them.
-  int n_tiles = (M + 4) / 5; // ceil(M / 5); tile size caps at 5
-  int vecs_per_tg = (M + n_tiles - 1) / n_tiles;
-
   // k_lanes: lanes reducing K per output row (32/k_lanes rows per simdgroup).
   // The affine subchunk decode has enough ALU per weight load to favor more
   // rows per simdgroup (kl8); the fp modes' vectorized dot is balanced at 16.
@@ -570,6 +564,31 @@ void qmv_wide(
   bool batched = B > 1;
   // Output rows per threadgroup: (32 / k_lanes) per simdgroup x num_simdgroups.
   int rows_per_tg = (32 / k_lanes) * num_simdgroups;
+
+  // vecs_per_tg is the per-threadgroup input-vector tile. Each tile re-reads
+  // the weights, so use the fewest tiles, then the smallest tile that fills
+  // them. The cap on tile size is a trade: merging two tiles into one halves
+  // the weight reads, but it also halves grid.x, and on a small output the
+  // lost parallelism costs more than the saved reads. So raise the cap only
+  // when the rest of the grid can keep the device busy on its own.
+  //
+  // Measured on M3 Ultra, 4-bit gs64, K=4096, M=7 (2x4 -> 1x7): -8.5% at
+  // grid.y*B = 128, -2.4% at 256, then +9.5% at 384 and +7 to +9% all the way
+  // out to 1536. The crossover sits between 256 and 384 threadgroups. A cap of
+  // 7 rather than 8 is deliberate: at M=8 a single 1x8 tile loses 6-10% to
+  // register pressure, while 1x6 and 1x7 win.
+  //
+  // Affine only. The fp modes reduce with k_lanes 16, so they carry half the
+  // output rows per simdgroup and hit register pressure much sooner: a wider
+  // tile measured 8-20% slower for mxfp4 and 20-48% slower for nvfp4, at every
+  // output size. They keep the cap of 5.
+  int min_tgs_for_wide_tile = 384;
+  int cap = (mode == "affine" &&
+             ((N + rows_per_tg - 1) / rows_per_tg) * B >= min_tgs_for_wide_tile)
+      ? 7
+      : 5;
+  int n_tiles = (M + cap - 1) / cap;
+  int vecs_per_tg = (M + n_tiles - 1) / n_tiles;
 
   MTL::Size group_dims(32, num_simdgroups, 1);
   MTL::Size grid_dims(

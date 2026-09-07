@@ -42,6 +42,17 @@
       aligned,                                                               \
       batched)
 
+#define instantiate_quantized_aligned_batched_bm(name, type, group_size, bits, aligned, batched, bm) \
+  instantiate_kernel(                                                                     \
+      #name "_" #type "_gs_" #group_size "_b_" #bits "_alN_" #aligned "_batch_" #batched "_bm_" #bm, \
+      name,                                                                  \
+      type,                                                                  \
+      group_size,                                                            \
+      bits,                                                                  \
+      aligned,                                                               \
+      batched,                                                               \
+      bm)
+
 #define instantiate_quantized_quad(name, type, group_size, bits, D, batched)     \
   instantiate_kernel(                                                            \
       #name "_" #type "_gs_" #group_size "_b_" #bits "_d_" #D "_batch_" #batched, \
@@ -130,6 +141,28 @@
   instantiate_quantized_wide_wrap(affine_qmv_wide, type, group_size, bits, 4, 8) \
   instantiate_quantized_wide_wrap(affine_qmv_wide, type, group_size, bits, 5, 8)
 
+// V6: deeper input-vector tiles (nv 6..9) so that a speculative verify
+// forward's M = W + 1 rows ride ONE threadgroup tile instead of two.  Each
+// tile re-streams and re-dequantizes the weights, so the second tile is pure
+// duplicated work; nv is not part of the K reduction, so widening it is
+// bit-identical.  Instantiated for affine mode and group_size >= 64 only --
+// the same guard the dispatcher applies (backend/metal/quantized.cpp:
+// qmv_wide).
+#define instantiate_quantized_all_wide_deep(type, group_size, bits) \
+  instantiate_quantized_wide_wrap(affine_qmv_wide, type, group_size, bits, 6, 8) \
+  instantiate_quantized_wide_wrap(affine_qmv_wide, type, group_size, bits, 7, 8) \
+  instantiate_quantized_wide_wrap(affine_qmv_wide, type, group_size, bits, 8, 8) \
+  instantiate_quantized_wide_wrap(affine_qmv_wide, type, group_size, bits, 9, 8)
+
+// V6 lever B: 16-row qmm_t tile.  BM is a template parameter of affine_qmm_t
+// already (kernels/quantized.h, defaults BM=32, BK=32, BN=32); BM=16 keeps
+// WM=WN=2 valid (TM = BM / (8 * WM) = 1) and the x BlockLoader exact
+// (n_reads = BK * BM / 128 = 4).  Non-batched only -- the dispatcher guards
+// on B == 1 -- and group_size >= 64, the campaign's domain.
+#define instantiate_quantized_all_small_bm(type, group_size, bits) \
+  instantiate_quantized_aligned_batched_bm(affine_qmm_t, type, group_size, bits, true, 0, 16) \
+  instantiate_quantized_aligned_batched_bm(affine_qmm_t, type, group_size, bits, false, 0, 16)
+
 #define instantiate_quantized_all_splitk(type, group_size, bits)   \
   instantiate_quantized_split_k(affine_qvm_split_k, type, group_size, bits, 8)   \
   instantiate_quantized_split_k(affine_qvm_split_k, type, group_size, bits, 32)  \
@@ -180,12 +213,29 @@
   instantiate_quantized_all_rhs_wide(float16_t, group_size, bits)      \
   instantiate_quantized_all_rhs_wide(bfloat16_t, group_size, bits)
 
+// V6 deep qmv_wide tiles (nv 6..9).  Same group-size domain as the wide
+// gather tile above, so one `group_size >= 64` guard covers both.
+#define instantiate_quantized_types_wide_deep(group_size, bits)        \
+  instantiate_quantized_all_wide_deep(float, group_size, bits)         \
+  instantiate_quantized_all_wide_deep(float16_t, group_size, bits)     \
+  instantiate_quantized_all_wide_deep(bfloat16_t, group_size, bits)
+
+// V6 lever B: 16-row qmm_t, same group-size domain as the deep wide tiles.
+#define instantiate_quantized_types_small_bm(group_size, bits)         \
+  instantiate_quantized_all_small_bm(float, group_size, bits)          \
+  instantiate_quantized_all_small_bm(float16_t, group_size, bits)      \
+  instantiate_quantized_all_small_bm(bfloat16_t, group_size, bits)
+
 #define instantiate_quantized_groups(bits)       \
   instantiate_quantized_types(128, bits)         \
   instantiate_quantized_types(64, bits)          \
   instantiate_quantized_types(32, bits)          \
   instantiate_quantized_types_wide(128, bits)    \
-  instantiate_quantized_types_wide(64, bits)
+  instantiate_quantized_types_wide(64, bits)     \
+  instantiate_quantized_types_wide_deep(128, bits) \
+  instantiate_quantized_types_wide_deep(64, bits)  \
+  instantiate_quantized_types_small_bm(128, bits)  \
+  instantiate_quantized_types_small_bm(64, bits)
 
 #define instantiate_quantized_all() \
   instantiate_quantized_groups(2) \

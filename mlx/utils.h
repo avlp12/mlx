@@ -216,6 +216,36 @@ inline bool enable_tf32() {
   return enable_tf32_;
 }
 
+// V6 (skinny verify forward): deepest input-vector tile qmv_wide may use.
+// The dispatcher tiles M into ceil(M / max_vecs) threadgroup tiles and each
+// tile re-streams and re-dequantizes the weights, so a DFlash2 verify forward
+// (M = W + 1 = 9 rows) pays the weight pass twice at the stock cap of 5.
+// Raising the cap to >= M folds it into ONE tile.  vecs_per_tg only changes
+// how many x vectors a tile streams -- the per-output K accumulation order
+// (k_lane stride, sub-chunk order, shuffle ladder) is untouched -- so results
+// are bit-identical to the stock cap.
+//   5  = stock (default)
+//   6..9 = deeper tile; only instantiated for affine mode and group_size >= 64
+// See mlx/backend/metal/quantized.cpp:qmv_wide and kernels/quantized.metal.
+inline int qmv_wide_max_vecs() {
+  static int qmv_wide_max_vecs_ = get_var("MLX_QMV_WIDE_MAX_VECS", 5);
+  return qmv_wide_max_vecs_;
+}
+
+// V6 lever B: use a 16-row qmm_t tile (and route M in [2, 16] to it) instead
+// of the qmv/qmv_wide path.  At M = 9 the stock 32-row tile would compute 23
+// rows of padding, which is why the qmv path wins below M ~ 12; a 16-row tile
+// halves that waste while still reading the weight matrix exactly once.
+// The mma path accumulates K in BK=32 blocks, NOT in the qmv k_lane=8 strided
+// partition, so this is NOT bit-identical to the qmv path -- judge it on the
+// natural-panel text/acceptance rail, not on array equality.
+//   0  = off (default)
+//   16 = affine, group_size >= 64, non-batched, transpose, 2 <= M <= 16
+inline int qmm_t_small_bm() {
+  static int qmm_t_small_bm_ = get_var("MLX_QMM_T_SMALL_BM", 0);
+  return qmm_t_small_bm_;
+}
+
 inline int nccl_timeout(int default_value) {
   static int nccl_timeout = get_var("MLX_NCCL_TIMEOUT", default_value);
   return nccl_timeout;

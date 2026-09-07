@@ -558,7 +558,22 @@ void qmv_wide(
   // vecs_per_tg is the per-threadgroup input-vector tile. Each tile re-reads
   // the weights, so use the fewest tiles, then the smallest tile that fills
   // them.
-  int n_tiles = (M + 4) / 5; // ceil(M / 5); tile size caps at 5
+  //
+  // V6: the cap is an instantiation limit, not an algorithmic one.  At the
+  // stock cap of 5 a speculative verify forward (M = W + 1 = 9 rows) is split
+  // into TWO tiles and streams + dequantizes the whole weight matrix twice.
+  // MLX_QMV_WIDE_MAX_VECS raises the cap so those 9 rows ride one tile.
+  // Guarded to affine mode and group_size >= 64: only
+  // affine_qmv_wide is instantiated at nv > 5, and only for those group sizes
+  // (kernels/quantized.metal, instantiate_quantized_types_wide_deep).
+  // vecs_per_tg does not enter the K reduction, so the outputs are
+  // bit-identical to the stock cap for every M.
+  int max_vecs = 5;
+  if (mode == "affine" && group_size >= 64) {
+    int req = env::qmv_wide_max_vecs();
+    max_vecs = std::min(std::max(req, 5), 9);
+  }
+  int n_tiles = (M + max_vecs - 1) / max_vecs; // ceil(M / max_vecs)
   int vecs_per_tg = (M + n_tiles - 1) / n_tiles;
 
   // k_lanes: lanes reducing K per output row (32/k_lanes rows per simdgroup).
@@ -1062,6 +1077,17 @@ void qmm(
   int wn = 2;
   int bm = 32;
   int bn = 32;
+  // V6 lever B: the mma tile computes BM rows whether or not M fills them
+  // (qmm_t_impl load_safe()s the x tile but still runs the full BM x BN mma),
+  // so at a skinny verify-stage M the 32-row tile burns (32 - M)/32 of its
+  // ALU on padding.  A 16-row tile halves that while still streaming the
+  // weights exactly once.  Off by default; only affine, group_size >= 64,
+  // transposed, non-batched and M <= 16 are instantiated.
+  bool small_bm = transpose && B == 1 && mode == "affine" &&
+      group_size >= 64 && M <= 16 && env::qmm_t_small_bm() == 16;
+  if (small_bm) {
+    bm = 16;
+  }
   MTL::Size group_dims(32, wn, wm);
   MTL::Size grid_dims((N + bn - 1) / bn, (M + bm - 1) / bm, B);
 
@@ -1079,10 +1105,23 @@ void qmm(
       "_b_",
       bits,
       transpose ? (aligned ? "_alN_true" : "_alN_false") : "",
-      batched ? "_batch_1" : "_batch_0");
+      batched ? "_batch_1" : "_batch_0",
+      small_bm ? "_bm_16" : "");
   std::string template_def;
   MTL::ComputePipelineState* kernel;
-  if (transpose) {
+  if (transpose && small_bm) {
+    kernel = get_quantized_kernel_wrapped(
+        d,
+        kname,
+        "qmm_t",
+        mode,
+        type_string,
+        group_size,
+        bits,
+        aligned,
+        batched,
+        16);
+  } else if (transpose) {
     kernel = get_quantized_kernel_wrapped(
         d,
         kname,
@@ -1813,6 +1852,31 @@ void QuantizedMatmul::eval_gpu(const std::vector<array>& inputs, array& out) {
 
   int vector_limit = transpose_ ? get_qmv_batch_limit(K, N, d) : 4;
   auto mode = quantization_mode_to_string(mode_);
+
+  // V6 lever B: below vector_limit MLX splits M across qmv/qmv_wide tiles that
+  // each re-stream the weights.  With a 16-row mma tile the whole skinny M
+  // fits one tile and the weights are read once.  NOT bit-identical to the
+  // qmv path (different K accumulation order).  Off by default.
+  if (transpose_ && M >= 2 && M < vector_limit && M <= 16 &&
+      group_size_ >= 64 && mode == "affine" &&
+      out.size() / M / N == 1 && env::qmm_t_small_bm() == 16) {
+    qmm(x,
+        w,
+        scales,
+        biases,
+        out,
+        transpose_,
+        group_size_,
+        bits_,
+        M,
+        N,
+        K,
+        d,
+        s,
+        mode);
+    return;
+  }
+
   // It is a matrix matrix product.
   if (M >= vector_limit) {
     // Use split-K qmm for small M with transposed weights (non-batched only)

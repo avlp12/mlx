@@ -216,6 +216,20 @@ inline bool enable_tf32() {
   return enable_tf32_;
 }
 
+// L41: widen the sorted gather_qmm_rhs tile from 32x64 to 32x128 once there are
+// at least 128 rows per expert.  bn only tiles N, so the per-output K
+// accumulation order is unchanged and results stay bit-identical; the win is
+// that the activation matrix is re-read N/128 instead of N/64 times.
+//   0 = off (32x64, default)
+//   1 = 32x128 with wm=1, wn=4
+//   2 = 32x128 with wm=2, wn=2
+// Only the transposed (nt) kernel is instantiated; see
+// mlx/backend/metal/quantized.cpp and kernels/quantized.metal.
+inline int gather_qmm_rhs_bn128() {
+  static int gather_qmm_rhs_bn128_ = get_var("MLX_GATHER_QMM_RHS_BN128", 0);
+  return gather_qmm_rhs_bn128_;
+}
+
 inline int nccl_timeout(int default_value) {
   static int nccl_timeout = get_var("MLX_NCCL_TIMEOUT", default_value);
   return nccl_timeout;

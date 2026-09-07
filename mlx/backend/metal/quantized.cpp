@@ -1662,6 +1662,26 @@ void gather_qmm_rhs(
     bn = 64;
   }
 
+  // L41: with bn=64 the activation matrix is streamed N/64 times, which at
+  // chunked prefill is the dominant memory stream (1.8x the weight stream).
+  // Doubling the tile width halves it.  Constraints:
+  //  * only the transposed (nt) kernel is instantiated at bn=128 -- the nn
+  //    weight loader would need group_size >= 128 (kernels/quantized.metal);
+  //  * bn=128 needs exactly 128 threads per threadgroup so that the quantized
+  //    loader reads one tile row per thread, hence wm*wn == 4;
+  //  * bm stays 32, so the per-threadgroup split of an expert's run of sorted
+  //    rows -- and therefore the number and order of K loops feeding any one
+  //    output -- is identical to bn=64.
+  // Off by default; MLX_GATHER_QMM_RHS_BN128=1 -> wm1/wn4, =2 -> wm2/wn2.
+  if (bn == 64 && transpose && M / E >= 128) {
+    const int bn128 = env::gather_qmm_rhs_bn128();
+    if (bn128 == 1 || bn128 == 2) {
+      bn = 128;
+      wm = (bn128 == 2) ? 2 : 1;
+      wn = (bn128 == 2) ? 2 : 4;
+    }
+  }
+
   const bool align_M = (M % bm) == 0;
   const bool align_N = (N % bn) == 0;
   const bool align_K = (K % bk) == 0;

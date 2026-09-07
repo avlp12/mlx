@@ -158,6 +158,19 @@
   instantiate_gather_qmm_rhs(affine_gather_qmm_rhs, affine_gather_qmm_rhs_nt, type, group_size, bits, 32, 64, 32, 1, 2, true) \
   instantiate_gather_qmm_rhs(affine_gather_qmm_rhs, affine_gather_qmm_rhs_nn, type, group_size, bits, 32, 64, 32, 1, 2, false)
 
+// L41: 32x128 tile for gather_qmm_rhs, transposed (nt) path only.
+// Two constraints fix the simdgroup layout:
+//  * the weight loader is QuantizedBlockLoader<T, BROWS=BN, BCOLS=BK, ...>, and
+//    its n_reads = BCOLS_PACKED * BROWS / tgp_size must stay <= BCOLS_PACKED or
+//    a thread walks past the BK_padded stride of its own tile row.  That forces
+//    tgp_size == BROWS == BN, i.e. WM * WN * 32 == 128.
+//  * the untransposed (nn) loader would have BCOLS = BN = 128, which fails
+//    static_assert(BCOLS <= group_size) for every group size we ship, so nn is
+//    deliberately not instantiated here.
+#define instantiate_quantized_all_rhs_bn128(type, group_size, bits) \
+  instantiate_gather_qmm_rhs(affine_gather_qmm_rhs, affine_gather_qmm_rhs_nt, type, group_size, bits, 32, 128, 32, 1, 4, true) \
+  instantiate_gather_qmm_rhs(affine_gather_qmm_rhs, affine_gather_qmm_rhs_nt, type, group_size, bits, 32, 128, 32, 2, 2, true)
+
 #define instantiate_quantized_funcs(type, group_size, bits) \
   instantiate_quantized_all_single(type, group_size, bits)  \
   instantiate_quantized_all_batched(type, group_size, bits) \
@@ -180,12 +193,21 @@
   instantiate_quantized_all_rhs_wide(float16_t, group_size, bits)      \
   instantiate_quantized_all_rhs_wide(bfloat16_t, group_size, bits)
 
+// 32x128 gather_qmm_rhs (nt) only.  Same group-size domain as the wide tile so
+// the dispatcher can use a single `group_size >= 64` guard for both.
+#define instantiate_quantized_types_bn128(group_size, bits)            \
+  instantiate_quantized_all_rhs_bn128(float, group_size, bits)         \
+  instantiate_quantized_all_rhs_bn128(float16_t, group_size, bits)     \
+  instantiate_quantized_all_rhs_bn128(bfloat16_t, group_size, bits)
+
 #define instantiate_quantized_groups(bits)       \
   instantiate_quantized_types(128, bits)         \
   instantiate_quantized_types(64, bits)          \
   instantiate_quantized_types(32, bits)          \
   instantiate_quantized_types_wide(128, bits)    \
-  instantiate_quantized_types_wide(64, bits)
+  instantiate_quantized_types_wide(64, bits)     \
+  instantiate_quantized_types_bn128(128, bits)   \
+  instantiate_quantized_types_bn128(64, bits)
 
 #define instantiate_quantized_all() \
   instantiate_quantized_groups(2) \

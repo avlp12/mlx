@@ -172,6 +172,11 @@
   instantiate_quantized_aligned(mode, qmm_t_splitk, type, true, group_size, bits) \
   instantiate_quantized_aligned(mode, qmm_t_splitk, type, false, group_size, bits)
 
+// fp_quantized's group_size sweep is {16 (nvfp4), 32 (mxfp8/mxfp4)} — none
+// satisfy BCOLS(64) <= group_size for the wide gather_qmm_rhs tile from
+// PR #3918, so it is intentionally NOT instantiated in this file (skipped
+// per guard decision; our production path is affine quantized.metal at
+// group_size 64). Restored to upstream (pre-PR) here.
 #define instantiate_quantized_all_rhs(type, mode, group_size, bits) \
   instantiate_gather_qmm_rhs(fp_gather_qmm_rhs, gather_qmm_rhs_nt, type, 16, 32, 32, 1, 2, true, mode, group_size, bits) \
   instantiate_gather_qmm_rhs(fp_gather_qmm_rhs, gather_qmm_rhs_nn, type, 16, 32, 32, 1, 2, false, mode, group_size, bits)

@@ -151,6 +151,13 @@
   instantiate_gather_qmm_rhs(affine_gather_qmm_rhs, affine_gather_qmm_rhs_nt, type, group_size, bits, 16, 32, 32, 1, 2, true) \
   instantiate_gather_qmm_rhs(affine_gather_qmm_rhs, affine_gather_qmm_rhs_nn, type, group_size, bits, 16, 32, 32, 1, 2, false)
 
+// The 32x64 tile has BCOLS=64, so QuantizedBlockLoader's
+// static_assert(BCOLS <= group_size) only holds for group_size >= 64.
+// Kept as a separate macro so callers can skip it for group_size == 32.
+#define instantiate_quantized_all_rhs_wide(type, group_size, bits) \
+  instantiate_gather_qmm_rhs(affine_gather_qmm_rhs, affine_gather_qmm_rhs_nt, type, group_size, bits, 32, 64, 32, 1, 2, true) \
+  instantiate_gather_qmm_rhs(affine_gather_qmm_rhs, affine_gather_qmm_rhs_nn, type, group_size, bits, 32, 64, 32, 1, 2, false)
+
 #define instantiate_quantized_funcs(type, group_size, bits) \
   instantiate_quantized_all_single(type, group_size, bits)  \
   instantiate_quantized_all_batched(type, group_size, bits) \
@@ -166,10 +173,19 @@
   instantiate_quantized_funcs(float16_t, group_size, bits)  \
   instantiate_quantized_funcs(bfloat16_t, group_size, bits)
 
-#define instantiate_quantized_groups(bits) \
-  instantiate_quantized_types(128, bits)   \
-  instantiate_quantized_types(64, bits)    \
-  instantiate_quantized_types(32, bits)
+// Wide (32x64) gather_qmm_rhs tile only, for group sizes where BCOLS(64)
+// <= group_size. Do NOT invoke this for group_size == 32.
+#define instantiate_quantized_types_wide(group_size, bits)             \
+  instantiate_quantized_all_rhs_wide(float, group_size, bits)          \
+  instantiate_quantized_all_rhs_wide(float16_t, group_size, bits)      \
+  instantiate_quantized_all_rhs_wide(bfloat16_t, group_size, bits)
+
+#define instantiate_quantized_groups(bits)       \
+  instantiate_quantized_types(128, bits)         \
+  instantiate_quantized_types(64, bits)          \
+  instantiate_quantized_types(32, bits)          \
+  instantiate_quantized_types_wide(128, bits)    \
+  instantiate_quantized_types_wide(64, bits)
 
 #define instantiate_quantized_all() \
   instantiate_quantized_groups(2) \
